@@ -1,0 +1,141 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Голо-карта Subnautica</title>
+<style>
+body{margin:0;background:radial-gradient(#06213b,#01060d 75%) fixed;color:#bfe6ff;font:14px system-ui,sans-serif;overflow:hidden}
+#ui{position:fixed;top:14px;left:14px;width:250px;max-height:calc(100vh - 60px);overflow:auto;display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding:14px;box-sizing:border-box;background:#04182ccc;border:1px solid #2aa8ff66;border-radius:12px;box-shadow:0 0 24px #1a8cff33}
+h1{margin:0;font-size:15px;letter-spacing:3px;color:#7fe6ff}
+button,input{font:inherit;color:inherit;background:#06233d;border:1px solid #2aa8ff66;border-radius:7px;padding:7px 10px;min-width:0}
+button{cursor:pointer}button:hover{background:#0b3a63;border-color:#5fd0ff}
+.row{display:flex;gap:6px}.row>*{flex:1}.row button{white-space:nowrap;padding:7px 8px}
+label{display:flex;gap:8px;cursor:pointer}
+#info{font-variant-numeric:tabular-nums;color:#fff}
+.tag{position:fixed;transform:translate(-50%,-130%);pointer-events:none;background:#04182cdd;border:1px solid #ffd45a;color:#ffe9a8;border-radius:6px;padding:2px 7px;white-space:nowrap}
+#help{position:fixed;right:14px;bottom:10px;opacity:.6;font-size:12px}
+</style>
+<div id="ui"><h1>HOLOMAP</h1><div id="info">Жду данные от игры</div><div id="err" style="color:#ff9a9a"></div>
+<button id="follow">Режим навигатора</button><div class="row"><button id="scan">Скан: выкл</button><button id="clear">Стереть след</button></div>
+<div id="layers"></div><div class="row"><input id="name" placeholder="Название метки"><button id="add" style="flex:0">＋</button></div><div id="list" style="display:grid;grid-template-columns:minmax(0,1fr);gap:5px"></div></div>
+<div id="help">WASD и ПКМ: движение · ЛКМ: вращение · колесо: зум · M: метка</div>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.152.2/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.152.2/examples/jsm/"}}</script>
+<script type="module">
+import * as THREE from 'three';
+import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+const $=id=>document.getElementById(id);
+const renderer=new THREE.WebGLRenderer({antialias:true,alpha:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));renderer.setSize(innerWidth,innerHeight);document.body.appendChild(renderer.domElement);
+const scene=new THREE.Scene();
+const camera=new THREE.PerspectiveCamera(55,innerWidth/innerHeight,.1,2000);camera.position.set(0,60,85);
+const controls=new OrbitControls(camera,renderer.domElement);controls.enableDamping=true;controls.screenSpacePanning=false;controls.target.set(0,-10,0);
+addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight)});
+
+// голограмма: мягкое свечение по краям + чёткие линии глубины
+const holo=new THREE.ShaderMaterial({transparent:true,depthWrite:false,side:THREE.DoubleSide,blending:THREE.AdditiveBlending,extensions:{derivatives:true},
+vertexShader:`varying vec3 n,v;varying float h;void main(){h=(modelMatrix*vec4(position,1.)).y;vec4 p=modelViewMatrix*vec4(position,1.);v=p.xyz;n=normalMatrix*normal;gl_Position=projectionMatrix*p;}`,
+fragmentShader:`varying vec3 n,v;varying float h;void main(){
+float f=1.-abs(dot(normalize(n),normalize(-v)));
+float k=h/1.2;float line=1.-smoothstep(0.,1.5,abs(fract(k-.5)-.5)/max(fwidth(k),1e-4));
+gl_FragColor=vec4(mix(vec3(.05,.45,1.),vec3(.45,.9,1.),line),.035+.2*f*f+.3*line);}`});
+
+// слои: имя, масштаб, X, Z, поворот, высота верхней точки слоя (подкручивать здесь)
+
+// рельеф из карты высот: сглаживаем и выкидываем пустое основание
+const img=new Image();img.onload=()=>{const n=512,c=document.createElement('canvas');c.width=c.height=n;const x=c.getContext('2d');x.drawImage(img,0,0,n,n);const d=x.getImageData(0,0,n,n).data;
+const raw=Float32Array.from({length:n*n},(_,i)=>d[i*4]);let s=raw.slice();
+for(let pass=0;pass<3;pass++){const o=s.slice();for(let y=1;y<n-1;y++)for(let X=1;X<n-1;X++){const i=y*n+X;s[i]=(o[i]*4+(o[i-1]+o[i+1]+o[i-n]+o[i+n])*2+o[i-n-1]+o[i-n+1]+o[i+n-1]+o[i+n+1])/16}}
+const g=new THREE.PlaneGeometry(100,100,n-1,n-1),a=g.attributes.position;
+for(let i=0;i<a.count;i++)a.setZ(i,(-500+s[i]/255*660)/35);
+const old=g.index.array,keep=[];
+for(let i=0;i<old.length;i+=3)if(raw[old[i]]>2&&raw[old[i+1]]>2&&raw[old[i+2]]>2)keep.push(old[i],old[i+1],old[i+2]);
+g.setIndex(keep);g.rotateX(-Math.PI/2);g.computeVertexNormals();terrain.add(new THREE.Mesh(g,holo))};
+img.onerror=()=>$('err').textContent+='Не найден heightmap_16bit.png. ';img.src='heightmap_16bit.png';
+
+// метры игры -> координаты карты
+const toMap=(x,y,z)=>new THREE.Vector3(x/40.96,y/35,-z/40.96);
+const arrowGeo=new THREE.ConeGeometry(.35,1.1,4);arrowGeo.rotateX(Math.PI/2);arrowGeo.scale(1,.45,1);
+const player=new THREE.Mesh(arrowGeo,new THREE.MeshBasicMaterial({color:0xffb020,depthTest:false,transparent:true}));
+player.add(new THREE.LineSegments(new THREE.EdgesGeometry(arrowGeo),new THREE.LineBasicMaterial({color:0xffffff,depthTest:false,transparent:true})));
+player.renderOrder=2;player.children[0].renderOrder=3;player.visible=false;scene.add(player);
+const MAX=20000,buf=new Float32Array(MAX*3),tg=new THREE.BufferGeometry();
+tg.setAttribute('position',new THREE.BufferAttribute(buf,3));tg.setDrawRange(0,0);
+const trail=new THREE.Line(tg,new THREE.LineBasicMaterial({color:0x9ffcff}));trail.frustumCulled=false;scene.add(trail);
+let count=0,follow=false,dist=6;
+const last=new THREE.Vector3(),target=new THREE.Vector3(),dir=new THREE.Vector3(0,0,-1),look=dir.clone();
+$('follow').onclick=()=>{follow=!follow;controls.enabled=!follow;$('follow').textContent=follow?'Обзор карты':'Режим навигатора'};
+$('clear').onclick=()=>{count=0;tg.setDrawRange(0,0)};
+renderer.domElement.addEventListener('wheel',e=>{if(follow)dist=THREE.MathUtils.clamp(dist*(e.deltaY>0?1.15:.87),2,30)});
+setInterval(async()=>{try{const d=await(await fetch('pos')).json();if(!d)return;gamePos=d;
+const p=toMap(d.x,d.y,d.z);
+if(!player.visible){player.position.copy(p);last.copy(p);player.visible=true}
+target.copy(p);$('info').textContent=`X ${d.x.toFixed(0)}  Глубина ${Math.max(0,-d.y).toFixed(0)} м   Z ${d.z.toFixed(0)}`;
+const move=p.clone().sub(last);
+if(move.length()>.08||!count){if(Math.hypot(move.x,move.z)>.03)dir.set(move.x,0,move.z).normalize();
+if(count<MAX){p.toArray(buf,count*3);tg.setDrawRange(0,++count);tg.attributes.position.needsUpdate=true}last.copy(p)}
+}catch{$('info').textContent='Нет связи с server.py'}},200);
+renderer.domElement.addEventListener('pointerdown',e=>{if(follow&&e.button===2)$('follow').click()},true);
+/* WASD */
+const keys=new Set();
+addEventListener('keydown',e=>keys.add(e.code));
+addEventListener('keyup',e=>keys.delete(e.code));
+addEventListener('blur',()=>keys.clear());
+setInterval(()=>{
+const f=+keys.has('KeyW')-+keys.has('KeyS'),r=+keys.has('KeyD')-+keys.has('KeyA');
+if(!f&&!r)return;
+if(follow)$('follow').click();
+const fwd=camera.getWorldDirection(new THREE.Vector3()).setY(0).normalize();
+const side=new THREE.Vector3(-fwd.z,0,fwd.x);
+const step=camera.position.distanceTo(controls.target)*.012*(keys.has('ShiftLeft')?3:1);
+const move=fwd.multiplyScalar(f).addScaledVector(side,r).multiplyScalar(step);
+camera.position.add(move);controls.target.add(move);
+},16);
+/* точки скана */
+const LIMIT=500000,cloud=new Float32Array(LIMIT*3),cg=new THREE.BufferGeometry();
+cg.setAttribute('position',new THREE.BufferAttribute(cloud,3));cg.setDrawRange(0,0);
+const dots=new THREE.Points(cg,new THREE.PointsMaterial({color:0x7dffd4,size:.06,transparent:true,opacity:.12,depthWrite:false,blending:THREE.AdditiveBlending}));
+dots.frustumCulled=false;scene.add(dots);
+let loaded=0,busy=false;
+setInterval(async()=>{if(busy)return;busy=true;
+try{const list=await(await fetch('points?from='+loaded)).json();
+for(const [x,y,z] of list){if(loaded<LIMIT)toMap(x,y,z).toArray(cloud,loaded++*3)}
+if(list.length){cg.setDrawRange(0,loaded);cg.attributes.position.needsUpdate=true}}catch{}
+busy=false},500);
+$('scan').onclick=async()=>{const on=await(await fetch('scan')).json();$('scan').textContent=on?'Скан: ВКЛ':'Скан: выкл';$('scan').blur()};
+
+/* пещеры, подогнанные по скану: файл, масштаб, позиция, поворот */
+const loader=new GLTFLoader();
+for(const [name,sc,pos,ry] of [['Layer1',[.0977,.0953,.0977],[-2.58,-20.54,-.56],-.0004],['Layer2',[.0978,.1459,.0978],[-11.81,-32.24,-5.24],-.0013],['Layer3',[.0981,.1436,.0981],[2.1,-40.27,3.88],-.0004]])
+loader.load(name+'.glb',g=>{const m=g.scene;m.traverse(c=>{if(c.isMesh){if(!c.geometry.attributes.normal)c.geometry.computeVertexNormals();c.material=holo}});
+m.scale.set(...sc);m.position.set(...pos);m.rotation.y=ry;caves.add(m)},undefined,()=>$('err').textContent+='Не найден '+name+'.glb. ');
+
+/* глубина, слои, метки, радар */
+const terrain=new THREE.Group(),caves=new THREE.Group();scene.add(terrain,caves);
+for(const [title,objs] of [['Рельеф',[terrain]],['Пещеры',[caves]],['Точки скана',[dots]],['След',[trail]]]){
+const l=document.createElement('label'),c=document.createElement('input');c.type='checkbox';c.checked=true;
+c.onchange=()=>{objs.forEach(o=>o.visible=c.checked);c.blur()};l.append(c,title);$('layers').append(l)}
+let gamePos=null,marks=[];
+try{marks=JSON.parse(localStorage.getItem('marks'))||[]}catch{}
+const pins=new THREE.Group();scene.add(pins);const pinGeo=new THREE.OctahedronGeometry(.3),pinMat=new THREE.MeshBasicMaterial({color:0xffd45a,depthTest:false,transparent:true});
+function drawMarks(){pins.clear();$('list').textContent='';document.querySelectorAll('.tag').forEach(e=>e.remove());
+marks.forEach((m,i)=>{const pin=new THREE.Mesh(pinGeo,pinMat);pin.position.copy(toMap(m.x,m.y,m.z));pin.renderOrder=4;
+pin.tag=document.createElement('div');pin.tag.className='tag';pin.tag.textContent=m.name;document.body.append(pin.tag);pins.add(pin);
+const row=document.createElement('div'),go=document.createElement('button'),del=document.createElement('button');row.className='row';
+go.textContent=`${m.name} (${Math.round(-m.y)} м)`;del.textContent='✕';del.style.flex=0;
+go.onclick=()=>{if(follow)$('follow').click();camera.position.add(pin.position.clone().sub(controls.target));controls.target.copy(pin.position);
+camera.position.sub(pin.position).setLength(14).add(pin.position);go.blur()};
+del.onclick=()=>{marks.splice(i,1);saveMarks()};row.append(go,del);$('list').append(row)})}
+function saveMarks(){try{localStorage.setItem('marks',JSON.stringify(marks))}catch{}drawMarks()}
+function addMark(){if(!gamePos){$('err').textContent='Метка: нет позиции из игры';return}
+marks.push({...gamePos,name:$('name').value.trim()||'Метка '+(marks.length+1)});$('name').value='';$('name').blur();saveMarks()}
+$('add').onclick=addMark;$('name').onkeydown=e=>{e.stopPropagation();if(e.key==='Enter')addMark()};
+addEventListener('keydown',e=>{if(e.code==='KeyM'&&e.target!==$('name'))addMark()});
+drawMarks();
+const ring=new THREE.Mesh(new THREE.RingGeometry(.95,1,64),new THREE.MeshBasicMaterial({color:0x7dffd4,transparent:true,side:THREE.DoubleSide,depthWrite:false}));
+ring.rotation.x=-Math.PI/2;ring.visible=false;scene.add(ring);
+function overlay(t){const k=(t%1500)/1500;ring.visible=player.visible&&$('scan').textContent.includes('ВКЛ');ring.position.copy(player.position);ring.scale.setScalar(.1+k*1.5);ring.material.opacity=1-k;
+for(const p of pins.children){const v=p.position.clone().project(camera);p.tag.hidden=v.z>1;p.tag.style.left=(v.x+1)/2*innerWidth+'px';p.tag.style.top=(1-v.y)/2*innerHeight+'px'}}
+
+renderer.setAnimationLoop(t=>{
+player.position.lerp(target,.12);look.lerp(dir,.06).normalize();player.lookAt(player.position.clone().add(look));
+if(follow){const c=player.position.clone().addScaledVector(look,-dist);c.y+=dist*.55;camera.position.lerp(c,.08);controls.target.lerp(player.position,.15);camera.lookAt(controls.target)}
+else controls.update();
+overlay(t);renderer.render(scene,camera)});
+</script></html>
